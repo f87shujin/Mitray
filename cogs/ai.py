@@ -14,11 +14,17 @@ class AI(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         load_dotenv()
-        self.api_key = os.getenv("DEEPSEEK_API_KEY", "sk-31ed19c7ad91401ebaa2ef2e0c73ff64")
+        # NOTE: the key used to be hardcoded here and got committed to a public
+        # repo. It has been removed — set DEEPSEEK_API_KEY in .env instead and
+        # rotate the old key, since it should be considered leaked.
+        self.api_key = os.getenv("DEEPSEEK_API_KEY")
         self.api_base = "https://api.deepseek.com/v1/chat/completions"
         self.model_name = "deepseek-chat"
         self.target_channel_id = None
         self.logger = logging.getLogger("mitray.ai")
+        self._configured = False
+        if not self.api_key:
+            self.logger.warning("DEEPSEEK_API_KEY not set — AI chat disabled.")
         self.conversation_history: Dict[int, Deque[Tuple[str, str]]] = defaultdict(lambda: deque(maxlen=10))
         self.long_term_summary = None  # Optional summary of long-term memory
 
@@ -79,18 +85,45 @@ class AI(commands.Cog):
         messages.reverse()
         self.conversation_history[channel.id] = deque(messages, maxlen=10)
 
-        # Print debug info: last 10 messages and user tags
-        print("\n[DEBUG] Last 10 messages in channel:")
-        for author, content in self.conversation_history[channel.id]:
-            print(f"{author}: {content}")
-        if self.conversation_history[channel.id]:
-            print(f"[DEBUG] Last user tag: {self.conversation_history[channel.id][-1][0]}")
-        else:
-            print("[DEBUG] No messages found in channel history.")
+        self.logger.debug("Loaded %s history messages for channel %s",
+                          len(self.conversation_history[channel.id]), channel.id)
+
+    @commands.command(name="aistatus")
+    async def ai_status(self, ctx: commands.Context):
+        """Show whether the AI chat feature is configured and active."""
+        configured_channel = self.bot.get_channel(self.target_channel_id) if self.target_channel_id else None
+        embed = discord.Embed(title="🤖 AI status", color=0x5865F2)
+        embed.add_field(name="API key", value="✅ set" if self.api_key else "❌ missing (DEEPSEEK_API_KEY)", inline=False)
+        embed.add_field(name="Chat channel",
+                        value=configured_channel.mention if configured_channel
+                        else (f"❌ channel {self.target_channel_id} not found" if self.target_channel_id else "not configured"),
+                        inline=False)
+        embed.add_field(name="Model", value=self.model_name, inline=True)
+        await ctx.send(embed=embed)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Configure once the bot is ready.
+
+        NOTE: this is a *cog* listener on purpose. A @bot.event on_ready in
+        setup() would overwrite the one registered in main.py, because
+        discord.py stores events as plain attributes (one per name).
+        """
+        if self._configured:
+            return
+        self._configured = True
+        channel_id = int(os.getenv("AI_CHANNEL_ID") or 1407544434408558774)
+        try:
+            await self.configure(channel_id=channel_id)
+            self.logger.info("AI cog configured successfully")
+        except Exception as e:
+            self.logger.error("Failed to configure AI cog: %s", e)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         # Ignore bot messages, messages from other channels, and command invocations
+        if not self.api_key or self.target_channel_id is None:
+            return
         if message.author.bot or message.channel.id != self.target_channel_id:
             return
         # Skip messages that look like bot commands (start with command prefix)
@@ -123,17 +156,4 @@ class AI(commands.Cog):
         await self.load_channel_history(channel)
 
 async def setup(bot: commands.Bot):
-    ai_cog = AI(bot)
-    await bot.add_cog(ai_cog)
-    
-    # Add a listener for when the bot is ready
-    @bot.event
-    async def on_ready():
-        try:
-            # Configure the cog after the bot is ready
-            await ai_cog.configure(
-                channel_id=1407544434408558774
-            )
-            ai_cog.logger.info("AI cog configured successfully")
-        except Exception as e:
-            ai_cog.logger.error(f"Failed to configure AI cog: {e}")
+    await bot.add_cog(AI(bot))

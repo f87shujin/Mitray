@@ -6,20 +6,8 @@ import json
 import os
 from pathlib import Path
 
-ydl_opts = {
-    'format': '251/250/249/bestaudio/best',  # Prefer opus formats
-    'noplaylist': True,
-    'quiet': True,
-    'no_warnings': True,
-    'extract_audio': True,
-    'ignoreerrors': True,
-    'no_color': True,
-    'geo_bypass': True,
-    'nocheckcertificate': True,
-    'http_headers': {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-    }
-}
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+
 
 class Fun(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -59,8 +47,13 @@ class Fun(commands.Cog):
         """Show someone the meeting gif"""
         # Check if the command is exactly "show this guy the meeting"
         if this.lower() == "this" and guy.lower() == "guy" and the.lower() == "the" and meeting.lower() == "meeting":
-            gif_url = "https://cdn.discordapp.com/attachments/1320524420384555160/1385117333634416650/Meeting.gif?ex=68a5520a&is=68a4008a&hm=597d014fc29f567a1e39bd67567dcb91bc00c9e0b505fd841003802ca4c5a6fd&"
-            await ctx.send(gif_url)
+            # The old Discord CDN link expired (those links carry an expiry
+            # signature), so the GIF now ships with the repo.
+            gif_path = ASSETS / "meeting.gif"
+            if gif_path.exists():
+                await ctx.send(file=discord.File(gif_path, filename="meeting.gif"))
+            else:
+                await ctx.send("😕 The meeting GIF is missing from the repo's assets folder.")
         else:
             await ctx.send("❌ The command should be exactly: `mit show this guy the meeting`")
     
@@ -221,7 +214,7 @@ class Fun(commands.Cog):
             try:
                 user = await self.bot.fetch_user(user_id)
                 username = user.name
-            except:
+            except Exception:
                 username = f"User {user_id}"
                 
             # Format with medals for top 3

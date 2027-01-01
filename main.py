@@ -1,12 +1,20 @@
 import os
 import sys
 import asyncio
+import difflib
 
 import discord
 from discord.ext import commands
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+# Windows consoles may use a non-UTF8 code page; keep emoji/log output safe.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 # Logging setup: console + rotating file
 log_dir = Path(__file__).resolve().parent
@@ -48,13 +56,37 @@ def create_bot() -> commands.Bot:
     @bot.event
     async def on_ready():
         assert bot.user is not None
-        print(f"Logged in as {bot.user} (ID: {bot.user.id})")
-        print("Bot is ready.")
-        print(f"Command prefix: 'mit '")
-        print(f"Loaded commands: {[cmd.name for cmd in bot.commands]}")
-        print(f"Total commands: {len(bot.commands)}")
-        print(f"Available cogs: {[cog_name for cog_name in bot.cogs.keys()]}")
-        print(f"Total cogs: {len(bot.cogs)}")
+        logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
+        logger.info("Bot is ready. Prefix: 'mit '")
+        logger.info("Commands: %s", ", ".join(sorted(cmd.name for cmd in bot.commands)))
+        logger.info("Cogs: %s", ", ".join(bot.cogs.keys()))
+
+    @bot.event
+    async def on_command_error(ctx: commands.Context, error: commands.CommandError):
+        """Friendly, global command error handling."""
+        original = getattr(error, "original", error)  # unwrap CommandInvokeError
+
+        if isinstance(error, commands.CommandNotFound):
+            known = [c.name for c in bot.commands]
+            closest = difflib.get_close_matches(ctx.invoked_with or "", known, n=1)
+            hint = f" Did you mean `{closest[0]}`?" if closest else ""
+            message = f"❌ Unknown command `{ctx.invoked_with}`.{hint} Try `mit help`."
+        elif isinstance(error, commands.MissingRequiredArgument):
+            message = f"❌ Missing argument: `{error.param.name}`.\nUsage: `{ctx.clean_prefix}{ctx.command.signature}`"
+        elif isinstance(error, commands.CommandOnCooldown):
+            message = f"⏳ Slow down! Try again in **{error.retry_after:.1f}s**."
+        elif isinstance(error, commands.CheckFailure):
+            message = "🚫 You don't have permission to use that command."
+        elif isinstance(error, (commands.UserInputError, commands.BadArgument)):
+            message = f"❌ {original}"
+        else:
+            logger.exception("Unhandled error in command %s", ctx.command, exc_info=original)
+            message = "💥 Something went wrong running that command. The error was logged."
+
+        try:
+            await ctx.send(message)
+        except discord.HTTPException:
+            pass
 
     return bot
 
@@ -94,58 +126,21 @@ def ensure_opus_available() -> bool:
 
 
 async def load_cogs(bot: commands.Bot) -> None:
-    """Load all cogs (command modules)"""
-    import importlib
-    import inspect
-
-    # list of cog modules to load
-    cog_modules = ["cogs.commands", "cogs.music", "cogs.fun", "cogs.ai", "cogs.google"]
+    """Load all cogs (command modules)."""
+    cog_modules = [
+        "cogs.commands",
+        "cogs.music",
+        "cogs.fun",
+        "cogs.ai",
+        "cogs.google",
+        "cogs.kiss",
+    ]
     for mod_name in cog_modules:
-        # try the normal extension loader first (works with modern discord.py async setup)
         try:
             await bot.load_extension(mod_name)
-            print(f"✅ Successfully loaded {mod_name} via bot.load_extension")
-            continue
-        except Exception as e:
-            # extension loader failed; we'll try a manual import + setup fallback
-            print(f"⚠️ bot.load_extension failed for {mod_name}: {e}")
-
-        try:
-            mod = importlib.import_module(mod_name)
-            setup_func = getattr(mod, "setup", None)
-            if setup_func:
-                # support async and sync setup functions
-                if asyncio.iscoroutinefunction(setup_func):
-                    await setup_func(bot)
-                else:
-                    # sync setup may add the cog itself or return a Cog instance
-                    result = setup_func(bot)
-                    # if the setup returned a Cog instance, register it
-                    if isinstance(result, commands.Cog):
-                        bot.add_cog(result)
-                print(f"✅ Successfully loaded {mod_name} (manual setup)")
-                continue
-
-            # no setup found; try to find a Cog subclass in the module and add it
-            cog_cls = None
-            for obj in vars(mod).values():
-                if inspect.isclass(obj) and issubclass(obj, commands.Cog) and obj is not commands.Cog:
-                    cog_cls = obj
-                    break
-            if cog_cls:
-                bot.add_cog(cog_cls(bot))
-                print(f"✅ Successfully loaded {mod_name} (added {cog_cls.__name__})")
-            else:
-                print(f"❌ No setup() or Cog subclass found in {mod_name}")
-        except Exception as e:
-            print(f"❌ Failed to load {mod_name}: {e}")
-    # cogs.music removed per repository cleanup; add new music implementation or cog when ready
-    # Example for future synchronous loading:
-    # try:
-    #     bot.load_extension("cogs.music")
-    #     print("✅ Successfully loaded cogs.music")
-    # except Exception as e:
-    #     print(f"❌ Failed to load cogs.music: {e}")
+            logger.info("Loaded cog %s", mod_name)
+        except Exception:
+            logger.exception("Failed to load cog %s", mod_name)
 
 
 async def main() -> None:

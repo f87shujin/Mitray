@@ -2,8 +2,6 @@ import spotipy
 from spotipy.oauth2 import SpotifyClientCredentials
 import os
 import asyncio
-import tempfile
-import shutil
 from typing import Deque
 from collections import deque
 import ssl
@@ -15,10 +13,7 @@ import logging
 import yt_dlp
 import urllib3
 from pathlib import Path
-import numpy as np
-from concurrent.futures import ThreadPoolExecutor
-import io
-import wave
+
 
 async def create_audio_source(stream_url: str) -> discord.AudioSource:
     """Create an FFmpegOpusAudio source for the given stream URL."""
@@ -36,6 +31,7 @@ async def create_audio_source(stream_url: str) -> discord.AudioSource:
 
 
 class Music(commands.Cog):
+    """Music playback cog: YouTube search/streaming plus Spotify playlists."""
 
     @commands.command(name="spotify")
     async def spotify(self, ctx: commands.Context, url: str):
@@ -88,7 +84,6 @@ class Music(commands.Cog):
         voice = ctx.guild.voice_client or discord.utils.get(self.bot.voice_clients, guild=ctx.guild)
         if not voice or (not voice.is_playing() and not voice.is_paused()):
             self.bot.loop.create_task(self._play_next(ctx))
-    """Simple music cog using pytube to download audio and ffmpeg to play."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -173,7 +168,7 @@ class Music(commands.Cog):
                     self.log.error(f"Search failed: {e}")
                     raise
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         url, title = await loop.run_in_executor(None, _search)
         return url, title
 
@@ -223,7 +218,7 @@ class Music(commands.Cog):
                     'duration': info.get('duration')
                 }
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         stream_url, info = await loop.run_in_executor(None, _extract)
         self.log.info("Extracted stream URL successfully")
         return stream_url, info
@@ -306,7 +301,12 @@ class Music(commands.Cog):
             self.current_files[guild_id] = source
 
             def _after(error):
-                # schedule cleanup and next play
+                # This runs on the audio thread: schedule the cleanup/next-track
+                # coroutine on the event loop WITHOUT blocking it (the old
+                # fut.result() call deadlocked the audio thread).
+                if error:
+                    self.log.error("Playback error in guild %s: %s", guild_id, error)
+
                 async def _cleanup_and_next():
                     try:
                         if guild_id in self.current_files:
@@ -322,12 +322,12 @@ class Music(commands.Cog):
                         # play next track if any
                         await self._play_next(ctx)
 
-                coro = _cleanup_and_next()
-                fut = asyncio.run_coroutine_threadsafe(coro, self.bot.loop)
-                try:
-                    fut.result()
-                except Exception:
-                    pass
+                def _log_failure(fut):
+                    if not fut.cancelled() and fut.exception():
+                        self.log.error("Failed to advance queue: %s", fut.exception())
+
+                fut = asyncio.run_coroutine_threadsafe(_cleanup_and_next(), self.bot.loop)
+                fut.add_done_callback(_log_failure)
 
             # STEP 3: Start playback immediately (no retry loop needed)
             try:
@@ -555,13 +555,14 @@ class MusicControls(discord.ui.View):
 
     @discord.ui.button(emoji="⏭️", style=discord.ButtonStyle.primary, row=0)
     async def skip(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.music_cog.next(self.ctx)
+        # respond first so a slow skip can't leave the interaction hanging
         await interaction.response.send_message("⏭️ Skipped to next track!", ephemeral=True)
-    
+        await self.music_cog.next(self.ctx)
+
     @discord.ui.button(emoji="⏹️", style=discord.ButtonStyle.danger, row=0)
     async def stop(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.music_cog.stop(self.ctx)
         await interaction.response.send_message("⏹️ Stopped playback and cleared the queue!", ephemeral=True)
+        await self.music_cog.stop(self.ctx)
     
     @discord.ui.button(emoji="🔁", style=discord.ButtonStyle.secondary, row=0)
     async def loop_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):

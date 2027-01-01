@@ -18,7 +18,6 @@ class Google(commands.Cog):
             os.getenv("GOOGLE_API_KEY_1"),  # Custom_Search_JSON_API_1
             os.getenv("GOOGLE_API_KEY_2")   # Custom_Search_JSON_API_2
         ]
-        self.current_key_index = 0
         self.search_engine_id = os.getenv("GOOGLE_SEARCH_ENGINE_ID")
         
         # Check if keys and search engine ID are configured
@@ -28,66 +27,66 @@ class Google(commands.Cog):
             self.log.warning("Google Search Engine ID not set. Set GOOGLE_SEARCH_ENGINE_ID in .env")
 
     async def fetch_image(self, query, search_type="image"):
-        """Fetch an image or GIF from Google using CSE API"""
-        # Build the search URL
-        api_key = self.api_keys[self.current_key_index]
+        """Fetch an image or GIF from Google using the CSE API.
+
+        On quota/permission errors (403) each configured key is tried once in
+        turn — the old recursive retry could loop forever.
+        """
         search_url = "https://www.googleapis.com/customsearch/v1"
-        
-        # Set up search parameters
-        params = {
-            'q': query,
-            'cx': self.search_engine_id,
-            'key': api_key,
-            'searchType': 'image',
-            'num': 1,  # Request just 1 image to save quota
-            'start': random.randint(1, 10),  # Random starting point to get different results each time
-        }
-        
-        # Add specific parameters for GIFs if needed
-        if search_type == "gif":
-            params['fileType'] = 'gif'
-            params['hq'] = 'animated'
-            params['tbs'] = 'itp:animated'
-        
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(search_url, params=params) as response:
-                    data = await response.json()
-                    
-                    # Check for quota exceeded error
-                    if response.status == 403 or 'error' in data and data['error'].get('code') == 403:
-                        self.log.warning("Google API quota exceeded on key %s, trying next key", self.current_key_index)
-                        # Try the second key
-                        self.current_key_index = (self.current_key_index + 1) % len(self.api_keys)
-                        return await self.fetch_image(query, search_type)  # Retry with new key
-                    
-                    if response.status != 200:
-                        error_msg = data.get('error', {}).get('message', f"API returned status {response.status}")
-                        self.log.error("Google search error: %s", error_msg)
-                        return None, error_msg
-                    
-                    # Check if we have search results
-                    if 'items' not in data or not data['items']:
-                        return None, "No images found"
-                    
-                    # Get the single result
-                    result = data['items'][0]
-                    image_url = result.get('link')
-                    title = result.get('title', 'Image')
-                    
-                    return {"url": image_url, "title": title, "source": result.get('image', {}).get('contextLink')}, None
-        
-        except Exception as e:
-            self.log.exception("Error fetching image: %s", e)
-            return None, f"Error: {str(e)}"
+        keys = [k for k in self.api_keys if k]
+        if not keys:
+            return None, "No Google API key configured."
+
+        for attempt, api_key in enumerate(keys, 1):
+            params = {
+                'q': query,
+                'cx': self.search_engine_id,
+                'key': api_key,
+                'searchType': 'image',
+                'num': 8,  # one API call returns up to 8 results; pick randomly
+                'start': random.randint(1, 8),  # vary results between calls
+            }
+
+            # Add specific parameters for GIFs if needed
+            if search_type == "gif":
+                params['fileType'] = 'gif'
+                params['hq'] = 'animated'
+                params['tbs'] = 'itp:animated'
+
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(search_url, params=params) as response:
+                        data = await response.json(content_type=None)
+                        status = response.status
+            except Exception as e:
+                self.log.exception("Error fetching image: %s", e)
+                return None, f"Network error: {e}"
+
+            if status == 403:
+                self.log.warning("Google API quota/permission error on key #%s", attempt)
+                continue  # try the next key instead of recursing
+
+            if status != 200:
+                error_msg = (data.get('error') or {}).get('message', f"API returned status {status}")
+                self.log.error("Google search error: %s", error_msg)
+                return None, error_msg
+
+            items = data.get('items') or []
+            if not items:
+                return None, "No images found"
+
+            result = random.choice(items)
+            return ({"url": result.get('link'),
+                     "title": result.get('title', 'Image'),
+                     "source": (result.get('image') or {}).get('contextLink')}, None)
+
+        return None, "Google API quota exceeded on all configured keys."
 
     @commands.command(name="img")
     async def image_search(self, ctx, *, query: str):
         """Search for an image on Google
         
         Example: mit img cute cat"""
-        await ctx.typing()
-        
         if not self.search_engine_id or not any(self.api_keys):
             await ctx.send("❌ Google Search is not configured. Please set GOOGLE_API_KEY_1, GOOGLE_API_KEY_2, and GOOGLE_SEARCH_ENGINE_ID in .env file.")
             return
@@ -122,8 +121,6 @@ class Google(commands.Cog):
         """Search for a GIF on Google
         
         Example: mit gif cat dancing"""
-        await ctx.typing()
-        
         if not self.search_engine_id or not any(self.api_keys):
             await ctx.send("❌ Google Search is not configured. Please set GOOGLE_API_KEY_1, GOOGLE_API_KEY_2, and GOOGLE_SEARCH_ENGINE_ID in .env file.")
             return

@@ -1,14 +1,25 @@
-discord.py @ git+https://github.com/Rapptz/discord.py@master
-python-dotenv
-aiohttp
-yt-dlp
-PyNaCl
-cffi
-pytube
-spotipy
-certifi
-urllib3
-numpy
-httpx
-mutagen
-requests
+# Mitray bot dependencies
+# Install with:  pip install -r requirements.txt
+# Python 3.10+ recommended (3.13 works; audioop-lts is pulled in automatically).
+
+# --- Core ---
+discord.py>=2.4,<3          # bot framework
+PyNaCl>=1.5                 # voice channel support
+audioop-lts; python_version >= "3.13"   # stdlib audioop replacement on 3.13+
+python-dotenv>=1.0          # loads .env config
+
+# --- HTTP clients ---
+aiohttp>=3.9                # booru search, image fetch, kiss GIF download
+httpx>=0.27                 # AI chat HTTP client
+
+# --- Media / music ---
+yt-dlp>=2024.4              # YouTube search + audio streaming
+spotipy>=2.23               # Spotify metadata + playback links
+certifi                     # CA bundle for SSL
+urllib3>=2                  # SSL/http plumbing
+
+# --- Images / GIF compositing ---
+Pillow>=10.2                # kiss feature renders animated GIFs
+
+# NOTE: ffmpeg must be installed separately and available on PATH for
+# audio playback. See README.md.
