@@ -50,4 +50,4 @@ buttons (works for whoever triggered playback).
 - **Spotify command fails** — check `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`
   and that the playlist is public.
 - **No audio but no errors** — check that the bot has *Speak* and *Connect*
-  permissions in your voice channel.# autoupdate test
+  permissions in your voice channel.
