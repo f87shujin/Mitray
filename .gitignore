@@ -1,6 +1,7 @@
 # Secrets
 .env
 .env.*
+!.env.example
 
 # Python
 __pycache__/
@@ -14,6 +15,15 @@ __pycache__/
 build/
 dist/
 *.log
+bot.log*
+
+# Secrets / tokens
+.cache
+
+# Runtime state (points DB, local datasets, loop mode)
+cogs/points.json
+cogs/dataset/
+config/modefile.txt
 
 # Environments
 .venv/
