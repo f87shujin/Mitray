@@ -24,6 +24,12 @@ from PIL import Image, ImageDraw
 
 log = logging.getLogger("mitray.kiss")
 
+# Pillow-version-safe constants (Image.Resampling landed in Pillow 9.1 and
+# Image.Dither may be absent on older installs — both used to crash the
+# render and surface as an opaque "something went wrong").
+_RESAMPLE = getattr(Image, "Resampling", Image)
+_DITHER_NONE = getattr(getattr(Image, "Dither", None), "NONE", 0)
+
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 DEFAULT_OVERLAY = ASSETS / "kiss_heart.png"
 
@@ -174,7 +180,7 @@ def compose_kiss_gif(avatar_bytes: bytes, overlay_bytes: bytes, size: int = 512)
         h = max(1, int(f.height * step["scale"]))
         f = f.resize((w, h), Image.LANCZOS)
         if step["rot"]:
-            f = f.rotate(step["rot"], expand=True, resample=Image.Resampling.BICUBIC)
+            f = f.rotate(step["rot"], expand=True, resample=_RESAMPLE.BICUBIC)
         px = int(step["pos"][0] - f.width / 2)
         py = int(step["pos"][1] - f.height / 2)
         frame.alpha_composite(f, (px, py))
@@ -208,7 +214,7 @@ def compose_kiss_gif(avatar_bytes: bytes, overlay_bytes: bytes, size: int = 512)
             alive.append(p)
         particles = alive
 
-        frames.append(frame.convert("RGB").quantize(colors=128, dither=Image.Dither.NONE))
+        frames.append(frame.convert("RGB").quantize(colors=128, dither=_DITHER_NONE))
 
     buf = io.BytesIO()
     frames[0].save(buf, format="GIF", save_all=True, append_images=frames[1:],
@@ -339,11 +345,12 @@ class Kiss(commands.Cog):
             await loading.edit(embed=discord.Embed(title="❌ Kiss failed",
                                                    description=str(err), color=0xE74C3C))
             return
-        except Exception:
+        except Exception as err:
             log.exception("kiss command failed")
             await loading.edit(embed=discord.Embed(
                 title="❌ Kiss failed",
-                description="Something went wrong while rendering the GIF.",
+                description=(f"Something went wrong while rendering the GIF.\n"
+                             f"`{type(err).__name__}: {str(err)[:160]}`"),
                 color=0xE74C3C))
             return
 

@@ -81,9 +81,13 @@ def _draw_move(draw: ImageDraw.ImageDraw, move: str, cx: int, cy: int, r: int,
                           cx + dx * r + r * 0.24, cy - r * 0.32],
                          fill=edge if dim else (168, 174, 188))
     elif move == "paper":
-        draw.rounded_rectangle([cx - int(r * 0.9), cy - r, cx + int(r * 0.9), cy + r],
-                               radius=max(3, r // 7), fill=base, outline=edge,
-                               width=max(2, r // 10))
+        box = [cx - int(r * 0.9), cy - r, cx + int(r * 0.9), cy + r]
+        width = max(2, r // 10)
+        if hasattr(draw, "rounded_rectangle"):  # Pillow >= 8.2
+            draw.rounded_rectangle(box, radius=max(3, r // 7), fill=base,
+                                   outline=edge, width=width)
+        else:
+            draw.rectangle(box, fill=base, outline=edge, width=width)
         for fy in (-0.35, 0.0, 0.35):
             draw.line([cx - r * 0.55, cy + fy * r, cx + r * 0.55, cy + fy * r],
                       fill=edge, width=2)
@@ -186,13 +190,31 @@ class RPSView(discord.ui.View):
         self.message: discord.Message | None = None  # set after sending
 
     async def _resolve(self, interaction: discord.Interaction, move: str):
-        if interaction.user.id != self.player_id:
-            await interaction.response.send_message(
-                f"Only {self.ctx.author.display_name} is playing this round.",
-                ephemeral=True)
-            return
-        self.stop()
-        await self.cog._play_round(interaction, move)
+        try:
+            player = interaction.user
+            if player.id != self.player_id:
+                await interaction.response.send_message(
+                    f"Only {self.ctx.author.display_name} is playing this round.",
+                    ephemeral=True)
+                return
+            self.stop()
+            await self.cog._play_round(interaction, move)
+        except Exception:
+            # Never let an exception swallow the response — the client would
+            # otherwise show "application did not respond in time".
+            log.exception("rps: panel click failed")
+            await self._safe_notice(interaction)
+
+    async def _safe_notice(self, interaction: discord.Interaction,
+                          text: str = "⚠️ Couldn't play that round — run `mit rps` to try again."):
+        """Send a notice through whichever channel still accepts it, so the
+        client always receives a response (no 3-second timeout)."""
+        for send in (interaction.response.send_message, interaction.followup.send):
+            try:
+                await send(text, ephemeral=True)
+                return
+            except Exception:
+                continue
 
     @discord.ui.button(label="Rock", emoji="✊", style=discord.ButtonStyle.blurple)
     async def rock(self, interaction: discord.Interaction,
@@ -264,47 +286,65 @@ class RPS(commands.Cog):
         """Resolve one round and post the animated result.
 
         `source` is either a commands.Context (instant play) or a button
-        Interaction (panel play).
+        Interaction (panel play). For the panel path the interaction is
+        acknowledged *before* the animation is rendered, so a slow render can
+        never trigger Discord's 3-second "did not respond" timeout.
         """
-        player = source.user if hasattr(source, "followup") else source.author
+        if isinstance(source, discord.Interaction):
+            player = source.user
+        else:
+            player = source.author
+        player_id = getattr(player, "id", 0)
 
         bot_move = random.choice(list(MOVES))
         outcome = decide(move, bot_move)
-        rec = self._record(player.id, outcome)
+        rec = self._record(player_id, outcome)
         self._save_scores()
-
-        gif_bytes = None
-        try:
-            gif_bytes = await self.bot.loop.run_in_executor(
-                None, render_rps_gif, move, bot_move, outcome)
-        except Exception:
-            log.exception("rps animation failed")
 
         title, color = RESULT_TEXT[outcome]
         embed = discord.Embed(
             title=f"🎮 Rock Paper Scissors — {title}",
             description=(f"You threw **{MOVE_LABEL[move]}**, "
                          f"the bot threw **{MOVE_LABEL[bot_move]}**."),
-            color=color)
+            color=discord.Color.from_rgb(*color))
         embed.add_field(name="Your record",
                         value=f"W:{rec['wins']} · L:{rec['losses']} · D:{rec['draws']}",
                         inline=False)
 
-        if hasattr(source, "followup"):  # button interaction
+        if isinstance(source, discord.Interaction):  # button panel
+            # Acknowledge + flip the panel first (fast), then render the GIF.
             try:
                 await source.response.edit_message(embed=embed, view=None)
-            except discord.HTTPException:
-                await source.response.send_message(embed=embed)
+            except Exception:
+                log.exception("rps: could not update the panel")
+                try:
+                    await source.response.send_message(embed=embed)
+                except Exception:
+                    log.exception("rps: could not send the result")
+            gif_bytes = await self._render(move, bot_move, outcome)
             if gif_bytes:
-                await source.followup.send(
-                    file=discord.File(io.BytesIO(gif_bytes), filename="rps.gif"))
-        else:  # plain command context
+                try:
+                    await source.followup.send(
+                        file=discord.File(io.BytesIO(gif_bytes), filename="rps.gif"))
+                except Exception:
+                    log.exception("rps: could not send the animation")
+        else:  # plain command context (instant play)
+            gif_bytes = await self._render(move, bot_move, outcome)
             if gif_bytes:
                 await source.send(embed=embed,
                                  file=discord.File(io.BytesIO(gif_bytes),
                                                   filename="rps.gif"))
             else:
                 await source.send(embed=embed)
+
+    async def _render(self, move: str, bot_move: str, outcome: str):
+        """Render the round animation off the event loop; None on failure."""
+        try:
+            return await self.bot.loop.run_in_executor(
+                None, render_rps_gif, move, bot_move, outcome)
+        except Exception:
+            log.exception("rps animation failed")
+            return None
 
     @commands.command(name="rps", aliases=["rockpaperscissors", "rpsgame"])
     @commands.cooldown(rate=1, per=2.5, type=commands.BucketType.user)
