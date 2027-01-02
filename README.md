@@ -43,7 +43,7 @@ all work, and @-mentions work too.
 | Command | Aliases | What it does |
 |---|---|---|
 | `mit r34 <tags> [n]` | `booru`, `imgsearch` | Booru image search (Danbooru). **Forgiving search:** `erza scarlet` → `erza_scarlet`, `fairytail` → `fairy_tail`, parenthetical qualifiers are stripped and typos are auto-retried with wildcard matching. Optional result count, capped at 10. |
-| `mit rps <rock\|paper\|scissors>` | `rockpaperscissors`, `rpsgame` | Play rock-paper-scissors against the bot (`r`/`p`/`s` work too) with an animated reveal; your record persists across restarts. |
+| `mit rps` | `rockpaperscissors`, `rpsgame` | Opens a button panel — click **Rock / Paper / Scissors** to play a round (animated reveal; if no choice is made within 60 s the round is cancelled). `mit rps rock` (or `r`/`p`/`s`) plays instantly. Your record persists across restarts. |
 | `mit rpsstats` | `rpscore`, `rpsscore` | Show your (or someone's) RPS wins/losses/draws and win rate. |
 | `mit ship [@a] [@b]` | `shipp`, `love` | Ship two users (or a random partner) with a stable compatibility percentage and a ship name. |
 | `mit poll "Question \| opt1 \| opt2"` | `polls` | Reaction poll — vote with the number emojis. |

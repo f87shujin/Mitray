@@ -1,10 +1,14 @@
-"""Rock–Paper–Scissors against Mitray, with generated animations.
+"""Rock–Paper–Scissors against Mitray — a visual, button-driven game.
 
-`mit rps rock|paper|scissors` (aliases r / p / s) plays one round against the
-bot and replies with an animation rendered on the fly with Pillow — no
-external GIF assets needed. Each user's wins/losses/draws are kept in memory
-and persisted to cogs/rps_scores.json (same pattern as the fun cog's points
-file). `mit rpsstats` inspects the records.
+`mit rps` opens a panel with three buttons (Rock / Paper / Scissors). Click one
+to play a round; the panel flips to the result and the bot posts an animation
+rendered on the fly with Pillow — no external GIF assets needed. If nobody
+clicks within ROUND_TIMEOUT seconds the round is cancelled automatically.
+
+`mit rps rock|paper|scissors` (aliases r / p / s) still plays instantly.
+Each user's wins/losses/draws are kept in memory and persisted to
+cogs/rps_scores.json (same pattern as the fun cog's points file).
+`mit rpsstats` inspects the records.
 """
 
 import io
@@ -31,6 +35,8 @@ RESULT_TEXT = {
     "loss": ("😈 The bot wins!", (231, 76, 60)),
     "draw": ("🤝 It's a draw!", (241, 196, 15)),
 }
+
+ROUND_TIMEOUT = 60  # seconds before an unclaimed round is cancelled
 
 
 def decide(user_move: str, bot_move: str) -> str:
@@ -161,11 +167,70 @@ def render_rps_gif(user_move: str, bot_move: str, outcome: str, width: int = 440
 
 
 # ---------------------------------------------------------------------------
+# Discord UI: the move-selection panel
+# ---------------------------------------------------------------------------
+
+class RPSView(discord.ui.View):
+    """The Rock / Paper / Scissors panel shown by `mit rps`.
+
+    Only the player who ran the command can click; anyone else gets an
+    ephemeral notice. If nobody clicks within ROUND_TIMEOUT the round is
+    cancelled and the panel is updated to say so.
+    """
+
+    def __init__(self, cog: "RPS", ctx: commands.Context):
+        super().__init__(timeout=ROUND_TIMEOUT)
+        self.cog = cog
+        self.ctx = ctx
+        self.player_id = ctx.author.id
+        self.message: discord.Message | None = None  # set after sending
+
+    async def _resolve(self, interaction: discord.Interaction, move: str):
+        if interaction.user.id != self.player_id:
+            await interaction.response.send_message(
+                f"Only {self.ctx.author.display_name} is playing this round.",
+                ephemeral=True)
+            return
+        self.stop()
+        await self.cog._play_round(interaction, move)
+
+    @discord.ui.button(label="Rock", emoji="✊", style=discord.ButtonStyle.blurple)
+    async def rock(self, interaction: discord.Interaction,
+                   button: discord.ui.Button):
+        await self._resolve(interaction, "rock")
+
+    @discord.ui.button(label="Paper", emoji="📄", style=discord.ButtonStyle.blurple)
+    async def paper(self, interaction: discord.Interaction,
+                    button: discord.ui.Button):
+        await self._resolve(interaction, "paper")
+
+    @discord.ui.button(label="Scissors", emoji="✂️", style=discord.ButtonStyle.blurple)
+    async def scissors(self, interaction: discord.Interaction,
+                       button: discord.ui.Button):
+        await self._resolve(interaction, "scissors")
+
+    async def on_timeout(self):
+        """Nobody picked a move in time -> cancel the round gracefully."""
+        if self.message is None:
+            return
+        try:
+            await self.message.edit(
+                embed=discord.Embed(
+                    title="⏱️ Round cancelled",
+                    description=(f"No move was picked within {ROUND_TIMEOUT}s — "
+                                 "the game ended. Run `mit rps` to try again."),
+                    color=0xF39C12),
+                view=None)
+        except discord.HTTPException:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # Discord cog
 # ---------------------------------------------------------------------------
 
 class RPS(commands.Cog):
-    """Rock-paper-scissors against the bot, with a persistent score."""
+    """Rock-paper-scissors against the bot: button panel + persistent score."""
 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -195,55 +260,83 @@ class RPS(commands.Cog):
         rec[{"win": "wins", "loss": "losses", "draw": "draws"}[outcome]] += 1
         return rec
 
-    @commands.command(name="rps", aliases=["rockpaperscissors", "rpsgame"])
-    @commands.cooldown(rate=1, per=2.5, type=commands.BucketType.user)
-    async def rps(self, ctx: commands.Context, choice: str):
-        """Play rock-paper-scissors against the bot.
+    async def _play_round(self, source, move: str):
+        """Resolve one round and post the animated result.
 
-        Usage: mit rps rock|paper|scissors   (aliases: r / p / s)
-        Your record is saved between sessions.
+        `source` is either a commands.Context (instant play) or a button
+        Interaction (panel play).
         """
-        choice = ALIASES.get(choice.lower(), choice.lower())
-        if choice not in MOVES:
-            await ctx.send(embed=discord.Embed(
-                title="❌ Bad move",
-                description="Pick **rock**, **paper** or **scissors** (or `r` / `p` / `s`).",
-                color=0xE74C3C))
-            return
+        player = source.user if hasattr(source, "followup") else source.author
 
         bot_move = random.choice(list(MOVES))
-        outcome = decide(choice, bot_move)
-        rec = self._record(ctx.author.id, outcome)
+        outcome = decide(move, bot_move)
+        rec = self._record(player.id, outcome)
         self._save_scores()
-
-        loading = await ctx.send(embed=discord.Embed(
-            title="✊📄✂️ Throwing…",
-            description=f"You picked **{MOVE_LABEL[choice]}**.",
-            color=0x5865F2))
 
         gif_bytes = None
         try:
-            loop = ctx.bot.loop
-            gif_bytes = await loop.run_in_executor(
-                None, render_rps_gif, choice, bot_move, outcome)
+            gif_bytes = await self.bot.loop.run_in_executor(
+                None, render_rps_gif, move, bot_move, outcome)
         except Exception:
             log.exception("rps animation failed")
 
         title, color = RESULT_TEXT[outcome]
         embed = discord.Embed(
             title=f"🎮 Rock Paper Scissors — {title}",
-            description=(f"You threw **{MOVE_LABEL[choice]}**, "
+            description=(f"You threw **{MOVE_LABEL[move]}**, "
                          f"the bot threw **{MOVE_LABEL[bot_move]}**."),
             color=color)
         embed.add_field(name="Your record",
                         value=f"W:{rec['wins']} · L:{rec['losses']} · D:{rec['draws']}",
                         inline=False)
-        if gif_bytes:
-            await ctx.send(embed=embed,
-                           file=discord.File(io.BytesIO(gif_bytes), filename="rps.gif"))
-        else:
-            await ctx.send(embed=embed)
-        await loading.delete()
+
+        if hasattr(source, "followup"):  # button interaction
+            try:
+                await source.response.edit_message(embed=embed, view=None)
+            except discord.HTTPException:
+                await source.response.send_message(embed=embed)
+            if gif_bytes:
+                await source.followup.send(
+                    file=discord.File(io.BytesIO(gif_bytes), filename="rps.gif"))
+        else:  # plain command context
+            if gif_bytes:
+                await source.send(embed=embed,
+                                 file=discord.File(io.BytesIO(gif_bytes),
+                                                  filename="rps.gif"))
+            else:
+                await source.send(embed=embed)
+
+    @commands.command(name="rps", aliases=["rockpaperscissors", "rpsgame"])
+    @commands.cooldown(rate=1, per=2.5, type=commands.BucketType.user)
+    async def rps(self, ctx: commands.Context, choice: str = None):
+        """Play rock-paper-scissors against the bot.
+
+        Usage: mit rps            -> opens the button panel (click a move)
+               mit rps rock       -> instant round (aliases: r / p / s)
+        The panel cancels itself after 60 seconds with no choice.
+        Your record is saved between sessions.
+        """
+        if choice is None:
+            embed = discord.Embed(
+                title="✊📄✂️ Rock Paper Scissors",
+                description=("Choose your move — the bot picks randomly.\n"
+                             f"*No choice within {ROUND_TIMEOUT}s cancels the round.*"),
+                color=0x5865F2)
+            view = RPSView(self, ctx)
+            message = await ctx.send(embed=embed, view=view)
+            view.message = message
+            return
+
+        choice = ALIASES.get(choice.lower(), choice.lower())
+        if choice not in MOVES:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Bad move",
+                description="Pick **rock**, **paper** or **scissors** (or `r` / `p` / `s`), "
+                            "or run `mit rps` and click a button.",
+                color=0xE74C3C))
+            return
+
+        await self._play_round(ctx, choice)
 
     @commands.command(name="rpsstats", aliases=["rpscore", "rpsscore"])
     async def rpsstats(self, ctx: commands.Context, member: discord.Member = None):
