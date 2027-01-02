@@ -1,0 +1,268 @@
+"""Rock–Paper–Scissors against Mitray, with generated animations.
+
+`mit rps rock|paper|scissors` (aliases r / p / s) plays one round against the
+bot and replies with an animation rendered on the fly with Pillow — no
+external GIF assets needed. Each user's wins/losses/draws are kept in memory
+and persisted to cogs/rps_scores.json (same pattern as the fun cog's points
+file). `mit rpsstats` inspects the records.
+"""
+
+import io
+import json
+import logging
+import os
+import random
+from pathlib import Path
+
+import discord
+from discord.ext import commands
+from PIL import Image, ImageDraw, ImageFont
+
+log = logging.getLogger("mitray.rps")
+
+SCORES_FILE = Path(__file__).parent / "rps_scores.json"
+
+MOVES = ("rock", "paper", "scissors")
+ALIASES = {"r": "rock", "p": "paper", "s": "scissors"}
+BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
+MOVE_LABEL = {"rock": "Rock", "paper": "Paper", "scissors": "Scissors"}
+RESULT_TEXT = {
+    "win": ("🎉 You win!", (46, 204, 113)),
+    "loss": ("😈 The bot wins!", (231, 76, 60)),
+    "draw": ("🤝 It's a draw!", (241, 196, 15)),
+}
+
+
+def decide(user_move: str, bot_move: str) -> str:
+    """Return "win" | "loss" | "draw" from the player's perspective."""
+    if user_move == bot_move:
+        return "draw"
+    return "win" if BEATS[user_move] == bot_move else "loss"
+
+
+# ---------------------------------------------------------------------------
+# pure rendering (no discord objects) - testable on its own
+# ---------------------------------------------------------------------------
+
+def _load_font(size: int):
+    """Best-effort TTF lookup with a safe fallback."""
+    for name in ("arial.ttf", "segoeui.ttf", "calibri.ttf"):
+        path = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / name
+        if path.exists():
+            try:
+                return ImageFont.truetype(str(path), size)
+            except Exception:
+                pass
+    try:
+        return ImageFont.truetype("arial.ttf", size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def _draw_move(draw: ImageDraw.ImageDraw, move: str, cx: int, cy: int, r: int,
+               dim: bool = False):
+    """Draw a simple rock/paper/scissors icon centered at (cx, cy)."""
+    if dim:
+        base, edge = (64, 68, 84), (48, 52, 66)
+    else:
+        base, edge = (222, 226, 236), (120, 126, 142)
+
+    if move == "rock":
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=base, outline=edge,
+                     width=max(2, r // 10))
+        for dx in (-0.5, 0.0, 0.5):
+            draw.ellipse([cx + dx * r - r * 0.24, cy - r * 0.8,
+                          cx + dx * r + r * 0.24, cy - r * 0.32],
+                         fill=edge if dim else (168, 174, 188))
+    elif move == "paper":
+        draw.rounded_rectangle([cx - int(r * 0.9), cy - r, cx + int(r * 0.9), cy + r],
+                               radius=max(3, r // 7), fill=base, outline=edge,
+                               width=max(2, r // 10))
+        for fy in (-0.35, 0.0, 0.35):
+            draw.line([cx - r * 0.55, cy + fy * r, cx + r * 0.55, cy + fy * r],
+                      fill=edge, width=2)
+    else:  # scissors: crossed blades + handles
+        w = max(3, r // 7)
+        draw.line([cx - r * 0.75, cy - r * 0.85, cx + r * 0.45, cy + r * 0.35],
+                  fill=base, width=w)
+        draw.line([cx + r * 0.75, cy - r * 0.85, cx - r * 0.45, cy + r * 0.35],
+                  fill=base, width=w)
+        hw = max(2, r // 11)
+        draw.ellipse([cx - r * 0.72, cy + r * 0.3, cx - r * 0.28, cy + r * 0.85],
+                     outline=base, width=hw)
+        draw.ellipse([cx + r * 0.28, cy + r * 0.3, cx + r * 0.72, cy + r * 0.85],
+                     outline=base, width=hw)
+
+
+def render_rps_gif(user_move: str, bot_move: str, outcome: str, width: int = 440) -> bytes:
+    """Render the shake → countdown → reveal animation and return GIF bytes."""
+    W = width
+    H = int(width * 0.55)
+
+    big = _load_font(max(16, W // 20))
+    mid = _load_font(max(13, W // 28))
+    small = _load_font(max(11, W // 36))
+
+    top, bottom = (18, 20, 34), (40, 24, 56)
+    strip = Image.new("RGB", (1, H))
+    px = strip.load()
+    for y in range(H):
+        t = y / max(1, H - 1)
+        px[0, y] = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+    bg = strip.resize((W, H))
+
+    def text_at(d, text, cx, y, font, fill=(255, 255, 255)):
+        bbox = d.textbbox((0, 0), text, font=font)
+        d.text((cx - (bbox[2] - bbox[0]) // 2, y), text, font=font, fill=fill)
+
+    frames: list[tuple[Image.Image, int]] = []
+
+    # phase 1: the shake — a ghost move flickers behind the question mark
+    for i in range(6):
+        img = bg.copy()
+        d = ImageDraw.Draw(img)
+        _draw_move(d, MOVES[i % len(MOVES)], W // 2, int(H * 0.52), W // 9, dim=True)
+        text_at(d, "?", W // 2, int(H * 0.52) - W // 14, big)
+        text_at(d, "Rock… Paper… Scissors…?", W // 2, 12, mid, (206, 210, 224))
+        frames.append((img, 170))
+
+    # phase 2: countdown
+    for n in ("3", "2", "1"):
+        img = bg.copy()
+        d = ImageDraw.Draw(img)
+        text_at(d, n, W // 2, int(H * 0.3), big)
+        text_at(d, "get ready…", W // 2, 12, mid, (206, 210, 224))
+        frames.append((img, 230))
+
+    # phase 3: reveal — your throw vs the bot's throw
+    img = bg.copy()
+    d = ImageDraw.Draw(img)
+    r = W // 8
+    mid_y = int(H * 0.44)
+    left_x, right_x = int(W * 0.27), int(W * 0.73)
+    _draw_move(d, user_move, left_x, mid_y, r)
+    _draw_move(d, bot_move, right_x, mid_y, r)
+    text_at(d, "YOU", left_x, mid_y + r + 10, small, (206, 210, 224))
+    text_at(d, "BOT", right_x, mid_y + r + 10, small, (206, 210, 224))
+    text_at(d, "VS", W // 2, mid_y - getattr(small, "size", 12), small, (150, 155, 170))
+    label, color = RESULT_TEXT[outcome]
+    banner_h = 36
+    d.rectangle([0, H - banner_h, W, H], fill=color)
+    bbox = d.textbbox((0, 0), label, font=mid)
+    text_at(d, label, W // 2, H - banner_h + (banner_h - (bbox[3] - bbox[1])) // 2 - bbox[1], mid)
+    frames.append((img, 1400))
+
+    buf = io.BytesIO()
+    imgs = [f for f, _ in frames]
+    durations = [d for _, d in frames]
+    imgs[0].save(buf, format="GIF", save_all=True, append_images=imgs[1:],
+                 duration=durations, loop=0)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Discord cog
+# ---------------------------------------------------------------------------
+
+class RPS(commands.Cog):
+    """Rock-paper-scissors against the bot, with a persistent score."""
+
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+        self.scores: dict[int, dict[str, int]] = {}
+        self._load_scores()
+
+    def _load_scores(self):
+        """Load records from the JSON file (string keys -> int user ids)."""
+        try:
+            if SCORES_FILE.exists():
+                data = json.loads(SCORES_FILE.read_text(encoding="utf-8"))
+                self.scores = {int(k): v for k, v in data.items()}
+        except Exception as err:
+            log.warning("Could not load RPS scores: %s", err)
+            self.scores = {}
+
+    def _save_scores(self):
+        """Persist records (int keys -> strings for JSON)."""
+        try:
+            data = {str(k): v for k, v in self.scores.items()}
+            SCORES_FILE.write_text(json.dumps(data), encoding="utf-8")
+        except Exception as err:
+            log.warning("Could not save RPS scores: %s", err)
+
+    def _record(self, user_id: int, outcome: str) -> dict:
+        rec = self.scores.setdefault(user_id, {"wins": 0, "losses": 0, "draws": 0})
+        rec[{"win": "wins", "loss": "losses", "draw": "draws"}[outcome]] += 1
+        return rec
+
+    @commands.command(name="rps", aliases=["rockpaperscissors", "rpsgame"])
+    @commands.cooldown(rate=1, per=2.5, type=commands.BucketType.user)
+    async def rps(self, ctx: commands.Context, choice: str):
+        """Play rock-paper-scissors against the bot.
+
+        Usage: mit rps rock|paper|scissors   (aliases: r / p / s)
+        Your record is saved between sessions.
+        """
+        choice = ALIASES.get(choice.lower(), choice.lower())
+        if choice not in MOVES:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Bad move",
+                description="Pick **rock**, **paper** or **scissors** (or `r` / `p` / `s`).",
+                color=0xE74C3C))
+            return
+
+        bot_move = random.choice(list(MOVES))
+        outcome = decide(choice, bot_move)
+        rec = self._record(ctx.author.id, outcome)
+        self._save_scores()
+
+        loading = await ctx.send(embed=discord.Embed(
+            title="✊📄✂️ Throwing…",
+            description=f"You picked **{MOVE_LABEL[choice]}**.",
+            color=0x5865F2))
+
+        gif_bytes = None
+        try:
+            loop = ctx.bot.loop
+            gif_bytes = await loop.run_in_executor(
+                None, render_rps_gif, choice, bot_move, outcome)
+        except Exception:
+            log.exception("rps animation failed")
+
+        title, color = RESULT_TEXT[outcome]
+        embed = discord.Embed(
+            title=f"🎮 Rock Paper Scissors — {title}",
+            description=(f"You threw **{MOVE_LABEL[choice]}**, "
+                         f"the bot threw **{MOVE_LABEL[bot_move]}**."),
+            color=color)
+        embed.add_field(name="Your record",
+                        value=f"W:{rec['wins']} · L:{rec['losses']} · D:{rec['draws']}",
+                        inline=False)
+        if gif_bytes:
+            await ctx.send(embed=embed,
+                           file=discord.File(io.BytesIO(gif_bytes), filename="rps.gif"))
+        else:
+            await ctx.send(embed=embed)
+        await loading.delete()
+
+    @commands.command(name="rpsstats", aliases=["rpscore", "rpsscore"])
+    async def rpsstats(self, ctx: commands.Context, member: discord.Member = None):
+        """Show your (or someone's) rock-paper-scissors record.
+
+        Usage: mit rpsstats [user]
+        """
+        target = member or ctx.author
+        rec = self.scores.get(target.id, {"wins": 0, "losses": 0, "draws": 0})
+        total = rec["wins"] + rec["losses"] + rec["draws"]
+        rate = f"{100 * rec['wins'] / total:.0f}%" if total else "—"
+        await ctx.send(embed=discord.Embed(
+            title=f"✊📄✂️ {target.display_name}'s record",
+            description=(f"{target.mention} played **{total}** round(s).\n"
+                         f"Wins: **{rec['wins']}** · Losses: **{rec['losses']}** · "
+                         f"Draws: **{rec['draws']}**\n"
+                         f"Win rate: **{rate}**"),
+            color=0x5865F2))
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(RPS(bot))

@@ -1,9 +1,11 @@
 """General commands for Mitray: clean, hello, ping and the booru image search (r34).
 
-The r34 search was reworked to be fuzzy: it first tries the tags exactly as
-typed on Danbooru, and if nothing matches it retries with Danbooru's `~tag`
-partial matching, so approximate tag names still return results. Gelbooru is
-kept as an optional fallback when API credentials are configured.
+The r34 search is fuzzy and forgiving. It normalises the way people actually
+type tags — joining multi-word names with "_" ("erza scarlet" -> "erza_scarlet"),
+stripping parenthetical qualifiers ("erza_scarlet_(fairy_tail)" -> "erza_scarlet")
+and splitting merged compound words ("fairytail" -> "fairy_tail") — then retries
+with `*tag*` wildcard containment, and falls back to Gelbooru when API
+credentials are configured.
 """
 
 import asyncio
@@ -155,13 +157,59 @@ class BotCommands(commands.Cog):
 
     # ----------------------------------------------------------------- r34
 
+    @staticmethod
+    def _compound_splits(word: str, max_tries: int = 4) -> list[str]:
+        """Guess underscore insertions for merged words like "fairytail".
+
+        Danbooru tags are snake_case, so a typed compound like "fairytail"
+        never matches the real tag "fairy_tail". Trying split points closest
+        to the middle first recovers it ("fair_ytail" misses, "fairy_tail"
+        hits). Both halves must be at least 3 characters long.
+        """
+        n = len(word)
+        positions = sorted(range(3, n - 2), key=lambda i: abs(i - n / 2))
+        return [f"{word[:i]}_{word[i:]}" for i in positions[:max_tries]]
+
+    @staticmethod
+    def _exact_candidates(tags: list[str]) -> list[list[str]]:
+        """Ordered, deduplicated exact-tag queries to try for typed tags.
+
+        Covers the ways people actually type character names:
+          * the tags as typed          -> "fairy tail"
+          * spaces joined with "_"     -> "erza scarlet" -> "erza_scarlet"
+          * qualifiers stripped        -> "erza_scarlet_(fairy_tail)" -> "erza_scarlet"
+          * compound words split       -> "fairytail" -> "fairy_tail"
+        """
+        queries: list[list[str]] = []
+        seen: set[tuple[str, ...]] = set()
+
+        def add(query: list[str]):
+            query = [t for t in query if t]
+            if not query:
+                return
+            key = tuple(query)
+            if key not in seen:
+                seen.add(key)
+                queries.append(query)
+
+        base = tags[:2]
+        add(base)
+        if len(tags) >= 2:
+            add(["_".join(tags[:2])])
+        add([t.split("(")[0].strip("_") for t in base])
+        if len(base) == 1 and "_" not in base[0] and len(base[0]) >= 6:
+            for split in BotCommands._compound_splits(base[0]):
+                add([split])
+        return queries
+
     async def _search(self, session, tags, count, api_key, user_id):
         """Try Danbooru with progressively looser matching, then Gelbooru.
 
         Candidate queries, in order (each costs one request, with a short
         pause between attempts to stay polite):
-          1. exact tags (max 2)
-          2. `*tag*` containment — fuzzy match on the typed text
+          1. exact-tag variants of the typed tags (see _exact_candidates:
+             as typed, underscore-joined, qualifier-stripped, compound-split)
+          2. the same variants wrapped in `*...*` — fuzzy containment
           3. first tag with its last character dropped, wrapped in `*` —
              catches trailing typos ("touhoo" -> "*touho*" finds touhou)
           4. first tag only, fuzzy — last resort when a second tag poisons
@@ -173,13 +221,25 @@ class BotCommands(commands.Cog):
         limit = max(15, count * 3)
         last_error: SearchError | None = None
 
-        candidates: list[tuple[list[str], bool]] = [(tags[:2], False), (tags[:2], True)]
+        exact = BotCommands._exact_candidates(tags)
+        candidates: list[tuple[list[str], bool]] = [(q, False) for q in exact]
+        candidates += [(q, True) for q in exact[:3]]
         if tags and len(tags[0]) > 4:
             candidates.append(([tags[0][:-1]], True))
         if tags:
             candidates.append(([tags[0]], True))
 
-        for i, (query_tags, wildcard) in enumerate(candidates):
+        # dedupe while preserving order, and cap the number of attempts
+        seen: set = set()
+        ordered: list[tuple[list[str], bool]] = []
+        for cand in candidates:
+            key = (tuple(cand[0]), cand[1])
+            if key not in seen:
+                seen.add(key)
+                ordered.append(cand)
+        ordered = ordered[:8]
+
+        for i, (query_tags, wildcard) in enumerate(ordered):
             if i:
                 await asyncio.sleep(0.8)
             try:
@@ -203,10 +263,11 @@ class BotCommands(commands.Cog):
         """Search booru image boards by tags and send random results.
 
         Usage: mit r34 tag1 tag2 ... [n]
-        Example: mit r34 cat 5
+        Examples: mit r34 cat 5 | mit r34 erza scarlet | mit r34 fairytail
 
-        Tags do not need to be exact: if nothing matches, the search
-        automatically retries with partial (*tag*) wildcard matching.
+        Tags do not need to be exact. The search normalises how you type them
+        (spaces become underscores, "fairytail" finds "fairy_tail", trailing
+        typos are forgiven) and retries with partial (*tag*) matching.
         Danbooru allows up to 2 tags per search for anonymous users.
         """
         if not args:

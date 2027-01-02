@@ -126,8 +126,8 @@ class AI(commands.Cog):
             return
         if message.author.bot or message.channel.id != self.target_channel_id:
             return
-        # Skip messages that look like bot commands (start with command prefix)
-        if message.content.startswith("mit "):
+        # Skip messages that look like bot commands (prefix in any casing)
+        if message.content.lower().startswith("mit "):
             return
 
         try:

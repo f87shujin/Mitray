@@ -4,7 +4,9 @@ A multi-purpose Discord bot: image search (with fuzzy booru lookup), an
 animated **kiss** feature, music playback, AI chat, Google image search, and
 server fun commands.
 
-**Command prefix:** `mit ` (with a trailing space, e.g. `mit ping`)
+**Command prefix:** `mit ` (with a trailing space, e.g. `mit ping`). The prefix
+and command names are **case-insensitive** — `MIT ping`, `Mit PING`, `miT Ping`
+all work, and @-mentions work too.
 
 ## 🚀 Quick start
 
@@ -40,7 +42,11 @@ server fun commands.
 
 | Command | Aliases | What it does |
 |---|---|---|
-| `mit r34 <tags> [n]` | `booru`, `imgsearch` | Booru image search (Danbooru). **Fuzzy:** typos/partial tags are auto-retried with wildcard matching (`~tag`). Optional result count, capped at 10. |
+| `mit r34 <tags> [n]` | `booru`, `imgsearch` | Booru image search (Danbooru). **Forgiving search:** `erza scarlet` → `erza_scarlet`, `fairytail` → `fairy_tail`, parenthetical qualifiers are stripped and typos are auto-retried with wildcard matching. Optional result count, capped at 10. |
+| `mit rps <rock\|paper\|scissors>` | `rockpaperscissors`, `rpsgame` | Play rock-paper-scissors against the bot (`r`/`p`/`s` work too) with an animated reveal; your record persists across restarts. |
+| `mit rpsstats` | `rpscore`, `rpsscore` | Show your (or someone's) RPS wins/losses/draws and win rate. |
+| `mit ship [@a] [@b]` | `shipp`, `love` | Ship two users (or a random partner) with a stable compatibility percentage and a ship name. |
+| `mit poll "Question \| opt1 \| opt2"` | `polls` | Reaction poll — vote with the number emojis. |
 | `mit kiss [@user] [gif-url]` | `smooch`, `mlem` | Renders an animated GIF where the overlay swoops in and aggressively pecks the target's avatar, with heart bursts. Pass a GIF URL or attach a GIF to the message; no target = kiss yourself. |
 | `mit img <query>` | — | Google image search. |
 | `mit gif <query>` | — | Google animated GIF search. |
@@ -67,7 +73,8 @@ Unknown commands get a "did you mean …?" suggestion.
 | `cogs/google.py` | img/gif via Google Custom Search |
 | `cogs/music.py` | YouTube/Spotify voice playback |
 | `cogs/ai.py` | DeepSeek-powered channel chat |
-| `cogs/fun.py` | show, rr, points, leaderboard |
+| `cogs/fun.py` | show, rr, points, leaderboard, ship, poll |
+| `cogs/rps.py` | rock-paper-scissors: generated animations + persistent score |
 
 ## 🛠️ Assets
 
@@ -80,9 +87,13 @@ python tools/make_assets.py
 
 ## 🔧 Troubleshooting
 
-- **Bot doesn't respond** — check the prefix (`mit `, note the space) and that
-  Message Content Intent is enabled.
-- **`mit r34` finds nothing** — try fewer/simpler tags; the bot already retries
-  with fuzzy matching before giving up.
+- **Bot doesn't respond** — check the prefix (`mit `, note the space; casing
+  doesn't matter) and that Message Content Intent is enabled.
+- **`mit r34` finds nothing** — the bot already normalises how you type tags
+  (spaces become underscores, compound words like `fairytail` are split into
+  `fairy_tail`, `(qualifier)` parts are stripped) and retries with fuzzy
+  wildcard matching before giving up; try fewer or simpler tags.
+- **`mit kiss` can't fetch a GIF** — pass the *direct* link to the image file
+  (not a web page URL), or attach the GIF to the message instead.
 - **Music fails** — see [MUSIC_SETUP.md](MUSIC_SETUP.md) (ffmpeg + yt-dlp).
 - **Logs** — `bot.log` (rotating, 2 MB × 3 files).

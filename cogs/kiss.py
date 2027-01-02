@@ -9,6 +9,7 @@ The compositing itself lives in :func:`compose_kiss_gif`, which is pure
 Pillow (no Discord objects) so it can be unit-tested on its own.
 """
 
+import asyncio
 import io
 import logging
 import math
@@ -236,19 +237,49 @@ class Kiss(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
+    async def _download(self, url: str) -> bytes:
+        """Download with a browser User-Agent, one retry and sanity checks.
+
+        Many GIF hosts reject generic bot User-Agents or serve an HTML page
+        for page URLs instead of the image itself — both used to surface as
+        an opaque "failed to retrieve gif".
+        """
+        headers = {
+            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                           "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
+            "Accept": "image/*,*/*;q=0.8",
+        }
+        last_err: Exception | None = None
+        async with aiohttp.ClientSession(headers=headers,
+                                         timeout=aiohttp.ClientTimeout(total=20)) as session:
+            for _ in range(2):
+                try:
+                    async with session.get(url, max_redirects=4) as resp:
+                        if resp.status != 200:
+                            last_err = f"status {resp.status}"
+                            continue
+                        ctype = (resp.headers.get("Content-Type") or "").lower()
+                        if ctype.startswith(("text/html", "text/plain")):
+                            raise KissError(
+                                "That URL is a web page, not the image itself — "
+                                "use the direct link to the GIF file.")
+                        data = await resp.read()
+                        if len(data) > MAX_OVERLAY_BYTES:
+                            raise KissError("That GIF is too large (max 10 MB).")
+                        return data
+                except KissError:
+                    raise
+                except Exception as err:
+                    last_err = str(err)
+                    await asyncio.sleep(1.0)
+        raise KissError(f"Could not download that GIF ({last_err}).")
+
     async def _fetch_overlay(self, ctx: commands.Context, url: str | None) -> bytes:
         """Get overlay bytes from: explicit URL > message attachment > built-in heart."""
         if url:
             if not url.lower().startswith(("http://", "https://")):
                 raise KissError("That GIF URL doesn't look valid (needs http(s)://).")
-            async with aiohttp.ClientSession(headers={"User-Agent": BOT_UA},
-                                             timeout=aiohttp.ClientTimeout(total=20)) as session:
-                async with session.get(url, max_redirects=4) as resp:
-                    if resp.status != 200:
-                        raise KissError(f"Could not download that GIF (status {resp.status}).")
-                    data = await resp.read()
-            if len(data) > MAX_OVERLAY_BYTES:
-                raise KissError("That GIF is too large (max 10 MB).")
+            data = await self._download(url)
         else:
             attachment = next(
                 (a for a in ctx.message.attachments

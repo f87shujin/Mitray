@@ -2,6 +2,7 @@ import discord
 from discord.ext import commands
 import random
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -234,6 +235,80 @@ class Fun(commands.Cog):
             )
             
         await ctx.send(embed=embed)
+
+    @commands.command(name="ship", aliases=["shipp", "love"])
+    async def ship(self, ctx: commands.Context,
+                   first: discord.Member = None, second: discord.Member = None):
+        """Ship two users and report their compatibility.
+
+        Usage: mit ship @user1 @user2 — or `mit ship` for a random partner.
+        Compatibility is stable per pair (same result every time).
+        """
+        humans = [m for m in (ctx.guild.members if ctx.guild else []) if not m.bot]
+        a = first or ctx.author
+        others = [m for m in humans if m.id != a.id]
+        if second is None:
+            if not others:
+                await ctx.send("❌ Nobody else to ship — mention someone: `mit ship @user`.")
+                return
+            b = random.choice(others)
+        else:
+            b = second
+            if b.id == a.id and others:
+                b = random.choice(others)
+
+        ids = sorted([a.id, b.id])
+        digest = hashlib.md5(f"{ids[0]}-{ids[1]}".encode("utf-8")).hexdigest()
+        pct = int(digest[:8], 16) % 101
+
+        na, nb = a.display_name, b.display_name
+        ship_name = (na[:max(2, len(na) // 2)] + nb[len(nb) // 2:]).strip() or "Anonymous"
+        if pct >= 90:
+            verdict = "💘 Destined. The universe agrees."
+        elif pct >= 75:
+            verdict = "✨ Strong connection — sparks everywhere."
+        elif pct >= 50:
+            verdict = "🙂 Promising. Keep flirting."
+        elif pct >= 25:
+            verdict = "🫥 Awkward… but interesting."
+        else:
+            verdict = "🧊 Frosty. Someone needs to thaw this."
+
+        embed = discord.Embed(
+            title=f"💕 {ship_name}",
+            description=(f"{a.display_name} **❤** {b.display_name}\n\n"
+                         f"**Compatibility: {pct}%**\n{verdict}"),
+            color=0xE75C9C)
+        await ctx.send(embed=embed)
+
+    @commands.command(name="poll", aliases=["polls"])
+    async def poll(self, ctx: commands.Context, *, text: str):
+        """Create a reaction poll.
+
+        Usage: mit poll "Question | option1 | option2 | ..."
+        The votes are the reaction counts — click the number emojis.
+        """
+        parts = [p.strip() for p in text.split("|")]
+        question = parts[0]
+        options = [p for p in parts[1:] if p]
+        if not question or not options:
+            await ctx.send("❌ Usage: `mit poll Question | option1 | option2 | ...`")
+            return
+        truncated = False
+        if len(options) > 9:
+            options = options[:9]
+            truncated = True
+
+        embed = discord.Embed(
+            title=f"📊 {question}",
+            description="\n".join(f"{i + 1}. {opt}" for i, opt in enumerate(options))
+                        + ("\n\n*(only the first 9 options were kept)*" if truncated else ""),
+            color=0x5865F2)
+        embed.set_footer(text=f"Poll by {ctx.author.display_name} — react with the numbers to vote")
+        message = await ctx.send(embed=embed)
+        numbers = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣"]
+        for i in range(len(options)):
+            await message.add_reaction(numbers[i])
 
 async def setup(bot: commands.Bot):
     await bot.add_cog(Fun(bot))

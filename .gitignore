@@ -20,8 +20,9 @@ bot.log*
 # Secrets / tokens
 .cache
 
-# Runtime state (points DB, local datasets, loop mode)
+# Runtime state (points DB, RPS scores, local datasets, loop mode)
 cogs/points.json
+cogs/rps_scores.json
 cogs/dataset/
 config/modefile.txt
 

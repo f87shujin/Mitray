@@ -46,18 +46,35 @@ def load_token() -> str:
     return token
 
 
+PREFIX = "mit "
+
+
+def _prefix(bot: commands.Bot, message: discord.Message):
+    """Case-insensitive prefix: MIT / Mit / MiT / mit all work.
+
+    Returns the prefix exactly as typed so the internal string matcher
+    consumes it; command names themselves are matched case-insensitively
+    because the Bot is created with case_insensitive=True. Mentions of the
+    bot still work via when_mentioned_or.
+    """
+    content = message.content or ""
+    if len(content) > len(PREFIX) and content[:len(PREFIX)].lower() == PREFIX:
+        return content[:len(PREFIX)]
+    return commands.when_mentioned_or(PREFIX)(bot, message)
+
+
 def create_bot() -> commands.Bot:
     intents = discord.Intents.default()
     intents.message_content = True  # Enable reading message content for prefix commands
     intents.voice_states = True     # Enable voice state updates
     intents.guilds = True           # Enable guild events
-    bot = commands.Bot(command_prefix="mit ", intents=intents)
+    bot = commands.Bot(command_prefix=_prefix, case_insensitive=True, intents=intents)
 
     @bot.event
     async def on_ready():
         assert bot.user is not None
         logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
-        logger.info("Bot is ready. Prefix: 'mit '")
+        logger.info("Bot is ready. Prefix: 'mit ' (any casing)")
         logger.info("Commands: %s", ", ".join(sorted(cmd.name for cmd in bot.commands)))
         logger.info("Cogs: %s", ", ".join(bot.cogs.keys()))
 
@@ -134,6 +151,7 @@ async def load_cogs(bot: commands.Bot) -> None:
         "cogs.ai",
         "cogs.google",
         "cogs.kiss",
+        "cogs.rps",
     ]
     for mod_name in cog_modules:
         try:
