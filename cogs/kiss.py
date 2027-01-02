@@ -33,6 +33,10 @@ _DITHER_NONE = getattr(getattr(Image, "Dither", None), "NONE", 0)
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 DEFAULT_OVERLAY = ASSETS / "kiss_heart.png"
+# Folder you can drop your own kiss GIF(s) into on the server. The first
+# image file found here becomes the default overlay for `mit kiss @user`
+# (no URL needed). Falls back to the built-in heart when the folder is empty.
+DEFAULT_GIF_DIR = ASSETS / "kiss_gifs"
 
 BOT_UA = "MitrayBot/2.0 (https://github.com/f87shujin/Mitray)"
 MAX_OVERLAY_BYTES = 10 * 1024 * 1024
@@ -299,8 +303,21 @@ class Kiss(commands.Cog):
                         await asyncio.sleep(1.0)
         raise KissError(f"Could not download that {what} ({last_err}).")
 
+    def _server_default_overlay(self) -> bytes | None:
+        """Read the first image file the user placed in assets/kiss_gifs/."""
+        if not DEFAULT_GIF_DIR.is_dir():
+            return None
+        for path in sorted(DEFAULT_GIF_DIR.iterdir()):
+            if path.suffix.lower() in ALLOWED_EXTENSIONS and path.is_file():
+                try:
+                    return path.read_bytes()
+                except OSError:
+                    continue
+        return None
+
     async def _fetch_overlay(self, ctx: commands.Context, url: str | None) -> bytes:
-        """Get overlay bytes from: explicit URL > message attachment > built-in heart."""
+        """Get overlay bytes from: explicit URL > message attachment >
+        server default (assets/kiss_gifs/) > built-in heart."""
         if url:
             if not url.lower().startswith(("http://", "https://")):
                 raise KissError("That GIF URL doesn't look valid (needs http(s)://).")
@@ -312,7 +329,10 @@ class Kiss(commands.Cog):
                  or (a.content_type or "").startswith("image/")),
                 None)
             if attachment is None:
-                # no GIF supplied -> use the built-in heart
+                # no GIF supplied -> use a server-side default, else the heart
+                local = self._server_default_overlay()
+                if local is not None:
+                    return local
                 return DEFAULT_OVERLAY.read_bytes()
             if attachment.size > MAX_OVERLAY_BYTES:
                 raise KissError("That attachment is too large (max 10 MB).")

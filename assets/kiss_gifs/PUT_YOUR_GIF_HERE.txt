@@ -1,0 +1,1 @@
+Drop your default kiss GIF(s) here (e.g. kiss.gif). The first image file in this folder is used for 'mit kiss @user' when no URL or attachment is given. Supported: .gif .webp .png .jpg .jpeg
